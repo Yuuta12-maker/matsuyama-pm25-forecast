@@ -4,6 +4,7 @@ on:
   schedule: # UTC。日本時間の 6:17 と 17:17(混雑しやすい毎時0分を避ける)
     - cron: "17 21 * * *"
     - cron: "17 8 * * *"
+    - cron: "17 11 * * *" # 一時的な確認用(日本時間 20:17)。動作を確認したら消す
   workflow_dispatch:
     inputs:
       test_notify:
