@@ -2,7 +2,8 @@
 
     python research/evaluate.py cams H OFFSET   CAMSのある期間(2022年8月〜)。毎月学習し直す
     python research/evaluate.py long H OFFSET   CAMSなしの長期(2012年〜)。年度ごとに学習し直す
-    python research/evaluate.py issued H OFFSET 採用候補を、本当に前日・前々日に出た気象予報で検証する
+    python research/evaluate.py issued H OFFSET [_asoda]
+                                                採用候補を、本当に前日・前々日に出た気象予報で検証する
     python research/evaluate.py report          結果の集計
 
 H は予測の基準にする最新の実測時刻(5=朝の更新、15=夕方の更新)、OFFSET は何日後か。
@@ -18,8 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build import read_series
 from fetch import GROUPS, OUT
 
-LIVE = ["38201020", "38201030", "38201080", "38201090"]
-NAMES = dict(zip(LIVE, ["富久町", "和気", "味生", "垣生小"]))
+CITY = ["38201020", "38201030", "38201080", "38201090"]  # 「市内平均」の変数に使う局
+ASODA = "38201530"  # 朝生田(後から追加)
+# 学習に使う局の組。並び順はモデル内の局番号になる
+SETS = {"": CITY, "_asoda": CITY + [ASODA]}
 TASKS = [(5, 0), (5, 1), (15, 1), (15, 2)]
 SELECT, CONFIRM = ("2023-08-01", "2025-03-31"), ("2026-01-01", "2026-12-31")
 CURRENT = ["o24", "c24", "c_target"]  # 公開中の方式と同じ変数
@@ -47,7 +50,7 @@ def dataset(H, offset, source, stations, issued=None):
     for name, codes in GROUPS.items():
         g = obs[codes].mean(axis=1)
         common[f"{name}6"], common[f"{name}24"] = recent(g, 6), recent(g, 24)
-    city = obs[LIVE].mean(axis=1)
+    city = obs[CITY].mean(axis=1)
     common["city6"], common["city24"] = recent(city, 6), recent(city, 24)
     for p in ("matsuyama", "tsushima"):
         w = met[f"{source}_{p}"]
@@ -103,8 +106,15 @@ def lgbm(train, test, cols, target="y", classify=False, **extra):
     return pd.Series(model.predict_proba(test[cols])[:, 1] if classify else model.predict(test[cols]), test.index)
 
 
+def lgbm_many(train, tests, cols):
+    """1回の学習で複数の入力を予測する。"""
+    import lightgbm as lgb
+    model = lgb.LGBMRegressor(**PARAMS).fit(train[cols], train["y"], categorical_feature=["station"])
+    return [pd.Series(model.predict(t[cols]), t.index) for t in tests]
+
+
 def run_cams(H, offset):
-    df = dataset(H, offset, "fcst", LIVE)
+    df = dataset(H, offset, "fcst", CITY)
     df = df[df["c24"].notna() & df["c_target"].notna()].reset_index(drop=True)
     skip = ("y", "day", "code")
     full = [c for c in df if c not in skip]
@@ -132,11 +142,11 @@ def run_cams(H, offset):
     pd.concat(result).to_pickle(OUT / f"pred_cams_{H}_{offset}.pkl")
 
 
-def run_issued(H, offset):
+def run_issued(H, offset, group=""):
     """学習は保存値、予測の入力だけ発表時点の気象予報にする(公開版と同じ状況)。"""
-    df = dataset(H, offset, "fcst", LIVE)
+    df = dataset(H, offset, "fcst", SETS[group])
     df = df[df["c24"].notna() & df["c_target"].notna()].reset_index(drop=True)
-    real = dataset(H, offset, "fcst", LIVE, issued=max(1, offset))
+    real = dataset(H, offset, "fcst", SETS[group], issued=max(1, offset))
     met = [c for c in df if c.startswith(("matsuyama_t_", "tsushima_t_"))]
     swap = df[["day", "station"]].merge(real[["day", "station"] + met], on=["day", "station"], how="left")
     full = [c for c in df if c not in ("y", "day", "code")]
@@ -151,20 +161,23 @@ def run_issued(H, offset):
         actual[met] = swap.loc[rows, met]
         r = test[["day", "code", "y"]].copy()
         r["現行(全期間で学習)"] = ridge(train, test, CURRENT, alpha=0)
-        for label, t in (("保存値の気象", test), ("発表時点の気象", actual)):
-            a, b = ridge(train, t, linear, alpha=30), lgbm(train, t, full)
-            r[f"平均・{label}"], r[f"LightGBM・{label}"] = (a + b) / 2, b
-        old = df[df["day"] < min(start, pd.Timestamp("2025-04-01")) - pd.Timedelta(days=offset)]
-        r["平均・発表時点・学習は2025/3まで"] = (ridge(old, actual, linear, alpha=30) + lgbm(old, actual, full)) / 2
+        for label, t, b in zip(("保存値の気象", "発表時点の気象"), (test, actual), lgbm_many(train, (test, actual), full)):
+            r[f"平均・{label}"], r[f"LightGBM・{label}"] = (ridge(train, t, linear, alpha=30) + b) / 2, b
+        frozen = pd.Timestamp("2025-04-01")
+        if start < frozen:
+            r["平均・発表時点・学習は2025/3まで"] = r["平均・発表時点の気象"]
+        else:
+            old = df[df["day"] < frozen - pd.Timedelta(days=offset)]
+            r["平均・発表時点・学習は2025/3まで"] = (ridge(old, actual, linear, alpha=30) + lgbm(old, actual, full)) / 2
         year = train[train["day"] >= start - pd.Timedelta(days=365)]
         if year.groupby("station").size().min() >= 90:
             r["現行(1年で学習)"] = ridge(year, test, CURRENT, alpha=0)
         result.append(r)
-    pd.concat(result).to_pickle(OUT / f"pred_issued_{H}_{offset}.pkl")
+    pd.concat(result).to_pickle(OUT / f"pred_issued{group}_{H}_{offset}.pkl")
 
 
 def run_long(H, offset):
-    df = dataset(H, offset, "era5", LIVE + ["38201530"])
+    df = dataset(H, offset, "era5", SETS["_asoda"])
     df["high"] = (df["y"] > 35).astype(int)
     full = [c for c in df if c not in ("y", "day", "code", "high")]
     linear = [c for c in full if c != "station"]
@@ -223,4 +236,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "report":
         report(*sys.argv[2:])
     else:
-        {"cams": run_cams, "long": run_long, "issued": run_issued}[sys.argv[1]](int(sys.argv[2]), int(sys.argv[3]))
+        {"cams": run_cams, "long": run_long, "issued": run_issued}[sys.argv[1]](int(sys.argv[2]), int(sys.argv[3]), *sys.argv[4:])

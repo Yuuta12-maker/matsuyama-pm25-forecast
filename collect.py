@@ -19,6 +19,7 @@ STATIONS = {
     "38201030": "和気",
     "38201080": "味生",
     "38201090": "垣生小学校",
+    "38201530": "朝生田",
 }
 LATITUDE, LONGITUDE = 33.84, 132.77  # 松山市中心部
 
@@ -156,7 +157,7 @@ def update_past(db, station, today):
 def update_neighbors(db):
     """周辺・風上の局の直近7日分。数局の失敗は許容する(平均を使うため)。"""
     count, failed = 0, 0
-    for station in boost.NEIGHBORS:
+    for station in [c for c in boost.NEIGHBORS if c not in STATIONS]:
         try:
             count += update_recent(db, station)
         except Exception:
@@ -164,7 +165,7 @@ def update_neighbors(db):
             failed += 1
         time.sleep(REQUEST_INTERVAL)
     if failed > 4:
-        raise RuntimeError(f"{len(boost.NEIGHBORS)}局中{failed}局が取得できません")
+        raise RuntimeError(f"{failed}局が取得できません")
     return count
 
 
@@ -189,7 +190,7 @@ def load_inputs(path):
     """{系列名: {変数: {時刻: 値}}}。まだ取得していなければ None。"""
     if not path.exists():
         return None
-    result = {"stations": list(STATIONS)}
+    result = {}
     for name, hourly in json.loads(path.read_text(encoding="utf-8")).items():
         times = [datetime.fromisoformat(t) for t in hourly["time"]]
         result[name] = {key: {t: v for t, v in zip(times, values) if v is not None}

@@ -5,6 +5,11 @@ on:
     - cron: "17 21 * * *"
     - cron: "17 8 * * *"
   workflow_dispatch:
+    inputs:
+      test_notify:
+        description: 通知のテストを送る
+        type: boolean
+        default: false
 
 concurrency:
   group: update
@@ -16,6 +21,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      issues: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -36,6 +42,11 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: web
+      - name: 値が高くなりそうな日を知らせる
+        run: python notify.py ${{ inputs.test_notify && '--test' || '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NOTIFY_THRESHOLD: ${{ vars.NOTIFY_THRESHOLD }}
       - name: データが止まっていないか確認(失敗するとGitHubから通知が届く)
         run: python main.py --check
 

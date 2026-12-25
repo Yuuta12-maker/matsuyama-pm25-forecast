@@ -73,6 +73,7 @@ def build(db, now, warnings, inputs=None):
 
 def write_page(data):
     """データを埋め込んだ1つの HTML にする(ファイルを直接開いても表示できる)。"""
+    (ROOT / "data" / "latest.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")  # notify.py 用
     text = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     page = (ROOT / "template.html").read_text(encoding="utf-8")
     assert PLACEHOLDER in page

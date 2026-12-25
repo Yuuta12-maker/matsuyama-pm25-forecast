@@ -10,6 +10,7 @@ import boost
 import collect
 import main
 import model
+import notify
 import store
 
 H, D = timedelta(hours=1), timedelta(days=1)
@@ -51,7 +52,7 @@ class Collect(unittest.TestCase):
         db.commit()
         with mock.patch.object(collect, "http_text", side_effect=OSError("offline")), mock.patch("builtins.print"), mock.patch("time.sleep"):
             warnings = collect.update_all(db, datetime(2026, 12, 25, 9), Path("unused"))
-        self.assertEqual(len(warnings), 11)
+        self.assertEqual(len(warnings), 13)
         self.assertEqual(db.execute("SELECT COUNT(*) FROM obs").fetchone()[0], 1)
 
 
@@ -112,15 +113,16 @@ class Boost(unittest.TestCase):
     def test_same_result_as_training_library(self):
         """学習時に LightGBM 本体で計算した見本と一致する。"""
         samples = json.loads((boost.MODELS / "samples.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(samples), 6)
+        self.assertEqual(len(samples), 12)
         for name, rows in samples.items():
             content = json.loads((boost.MODELS / name).read_text(encoding="utf-8"))
             for row in rows:
                 self.assertAlmostEqual(boost.calculate(content, row["code"], row["x"]), row["value"], places=6)
 
     def test_falls_back_when_hour_or_inputs_do_not_match(self):
-        self.assertIsNone(boost.load_model(datetime(2026, 12, 25, 10), 1))
-        self.assertIsNotNone(boost.load_model(datetime(2026, 12, 25, 4), 1))
+        self.assertIsNone(boost.load_model(datetime(2026, 12, 25, 10), 1, "38201020"))
+        for code in collect.STATIONS:
+            self.assertIn(code, boost.load_model(datetime(2026, 12, 25, 4), 1, code)["stations"])
         self.assertIsNone(boost.predict("38201020", {}, None, datetime(2026, 12, 25, 5), date(2026, 12, 26)))
 
     def test_missing_cams_forecast_is_not_used(self):
@@ -129,7 +131,7 @@ class Boost(unittest.TestCase):
         flat = lambda names, until=72: {n: {t: 5.0 for t in times[:48 + until]} for n in names}
         weather, cams = collect.WEATHER_VARS.split(","), collect.CAMS_VARS.split(",")
         obs = {c: {T - i * H: 8.0 for i in range(800)} for c in [*collect.STATIONS, *boost.NEIGHBORS]}
-        inputs = {"stations": list(collect.STATIONS), "weather_matsuyama": flat(weather), "weather_tsushima": flat(weather),
+        inputs = {"weather_matsuyama": flat(weather), "weather_tsushima": flat(weather),
                   **{f"cams_{p}": flat(cams) for p in collect.PLACES}}
         target = date(2026, 12, 25)
         good = boost.predict("38201020", obs, inputs, T, target)
@@ -153,6 +155,44 @@ class Build(unittest.TestCase):
         self.assertEqual(data["stations"][0]["track"]["days"], 1)
         self.assertTrue(all(f["prediction"] for f in data["stations"][0]["forecast"]))
         self.assertTrue(all(f["prediction"] is None for f in data["stations"][3]["forecast"]))
+
+
+class Notify(unittest.TestCase):
+    def data(self, *values, method="LightGBM併用"):
+        cell = lambda d, v: {"date": d, "prediction": v and {"value": v, "lo": v - 3, "hi": v + 4, "method": method}}
+        return {"stations": [{"name": f"局{i}", "forecast": [cell("2026-12-25", a), cell("2026-12-26", b), cell("2026-12-27", 99.0)]}
+                             for i, (a, b) in enumerate(values)]}
+
+    def test_alerts_today_and_tomorrow_above_threshold(self):
+        alerts = notify.find_alerts(self.data((10.0, 19.0), (18.0, 25.0), (None, None)), 18)
+        self.assertEqual([(d, w, [n for n, _ in high]) for d, w, high in alerts], [("2026-12-26", "明日", ["局1", "局0"])])
+        text = notify.message(*alerts[0], 18, "owner", "https://example.com/")
+        self.assertIn("明日 12/26(土)", text)
+        self.assertIn("最大 25", text)
+        self.assertEqual(notify.find_alerts(self.data((30.0, 30.0), method="CAMSのみ"), 18), [])
+
+    def test_same_day_is_notified_once_and_others_comments_ignored(self):
+        posts, comments = [], [{"user": {"login": "someone"}, "body": notify.marker("2026-12-26")}]
+
+        def call(_, method, path, body=None):
+            if method == "POST":
+                posts.append(body["body"])
+                comments.append({"user": {"login": notify.BOT}, "body": body["body"]})
+                return {}
+            if path.startswith("/issues?"):
+                return [{"title": notify.TITLE, "number": 1}]
+            return comments if "/comments?" in path else {"comments": len(comments)}
+
+        env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_REPOSITORY_OWNER": "o", "GITHUB_TOKEN": "x", "NOTIFY_THRESHOLD": ""}
+        with tempfile.TemporaryDirectory() as d:
+            latest = Path(d) / "latest.json"
+            latest.write_text(json.dumps(self.data((5.0, 25.0))), encoding="utf-8")
+            with mock.patch.dict("os.environ", env), mock.patch.object(notify, "LATEST", latest), \
+                    mock.patch.object(notify.GitHub, "call", call), mock.patch("builtins.print"), \
+                    mock.patch("sys.argv", ["notify.py"]), mock.patch("sys.stdout"):
+                notify.main()
+                notify.main()
+        self.assertEqual(len(posts), 1)
 
 
 class Store(unittest.TestCase):

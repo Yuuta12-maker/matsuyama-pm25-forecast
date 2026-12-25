@@ -7,6 +7,7 @@
 import json
 import math
 from datetime import datetime, time, timedelta
+from functools import lru_cache
 from pathlib import Path
 
 HOUR = timedelta(hours=1)
@@ -16,6 +17,7 @@ GROUPS = {"yamaguchi": ["35202020", "35208010", "35207090"],
           "fukuoka": ["40101020", "40106010", "40108510"],
           "nagasaki": ["42210010", "42202520", "42202160"],
           "near": ["38202100", "38401010", "38201530"]}
+CITY = ["38201020", "38201030", "38201080", "38201090"]  # 「市内平均」の変数に使う局
 NEIGHBORS = [code for codes in GROUPS.values() for code in codes]
 
 
@@ -63,7 +65,7 @@ def features(code, station_index, obs, inputs, T, target):
     for name, codes in GROUPS.items():
         g = across([obs.get(c, {}) for c in codes])
         x[f"{name}6"], x[f"{name}24"] = recent(g, T, 6), recent(g, T, 24)
-    city = across([obs[c] for c in inputs["stations"]])
+    city = across([obs.get(c, {}) for c in CITY])
     x["city6"], x["city24"] = recent(city, T, 6), recent(city, T, 24)
     for place, names in (("matsuyama", ("temp", "hum", "rain", "press", "sun", "ws", "u", "v")),
                          ("tsushima", ("u", "v", "rain", "press"))):
@@ -105,18 +107,24 @@ def calculate(model, code, values):
     return (line + sum(walk(tree, values) for tree in model["trees"])) / 2
 
 
-def load_model(T, offset):
+@lru_cache(maxsize=None)
+def read_model(name):
+    path = MODELS / name
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def load_model(T, offset, code):
+    """朝生田は、元の4局の予測を変えないよう専用のモデルを使う。"""
     for hour in (5, 15):
-        path = MODELS / f"h{hour}_d{offset}.json"
-        if abs(T.hour - hour) <= MAX_HOUR_GAP and path.exists():
-            return json.loads(path.read_text(encoding="utf-8"))
+        if abs(T.hour - hour) <= MAX_HOUR_GAP:
+            return read_model(f"h{hour}_d{offset}{'' if code in CITY else '_asoda'}.json")
     return None
 
 
 def predict(code, obs, inputs, T, target):
     """T より後の時間帯の平均の予測と幅。使えないときは None。"""
     offset = (target - T.date()).days
-    model = load_model(T, offset) if inputs and 0 <= offset <= 2 else None
+    model = load_model(T, offset, code) if inputs and 0 <= offset <= 2 else None
     if model is None or code not in model["stations"]:
         return None
     x = features(code, model["stations"].index(code), obs, inputs, T, target)

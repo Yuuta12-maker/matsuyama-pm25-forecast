@@ -9,7 +9,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "research")]
 import boost
 import collect
-from evaluate import LIVE, OUT, dataset
+from evaluate import OUT, SETS, dataset
+
+LIVE = SETS["_asoda"]
 
 obs, met = pd.read_pickle(OUT / "obs.pkl"), pd.read_pickle(OUT / "met.pkl")
 days = pd.to_datetime(["2026-03-10", "2026-07-22", "2026-11-05", "2026-12-20"])
@@ -20,7 +22,7 @@ for H, offset in ((5, 0), (5, 2), (15, 0), (15, 1)):
         T = day + pd.Timedelta(hours=H)
         o = obs.loc[T - pd.Timedelta(days=31):T]
         o = {c: {t.to_pydatetime(): v for t, v in o[c].dropna().items()} for c in LIVE + boost.NEIGHBORS}
-        inputs = {"stations": list(collect.STATIONS)}
+        inputs = {}
         for name, source in (("weather_matsuyama", "fcst_matsuyama"), ("weather_tsushima", "fcst_tsushima"),
                              *((f"cams_{p}", f"cams_{p}") for p in collect.PLACES)):
             m = met[source].loc[day - pd.Timedelta(days=2):day + pd.Timedelta(days=4)]
