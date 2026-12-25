@@ -9,11 +9,13 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import boost
 import collect
 import model
 
 ROOT = Path(__file__).resolve().parent
 JST = timezone(timedelta(hours=9))
+INPUTS = ROOT / "data" / "inputs.json"
 HISTORY_DAYS = 14
 PLACEHOLDER = "null/*DATA*/"
 
@@ -30,9 +32,9 @@ def track_record(db, station, daily):
     return {"days": len(errors), "rmse": round(model.rmse(errors), 1)} if errors else {"days": 0}
 
 
-def build(db, now, warnings):
+def build(db, now, warnings, inputs=None):
     obs, cams = collect.load_series(db)
-    latest = [max(series) for series in obs.values() if series]
+    latest = [max(obs[code]) for code in collect.STATIONS if obs[code]]
     if not latest:
         raise SystemExit("実測値が1件もありません。通信できる状態で実行してください。")
     T, today = max(latest), now.date()
@@ -46,14 +48,14 @@ def build(db, now, warnings):
         forecast = []
         for lead in range(collect.FORECAST_DAYS):
             target = today + timedelta(days=lead)
-            p = model.predict_day(series, cams, T, target)
+            p = model.predict_day(series, cams, T, target, boost.predict(code, obs, inputs, T, target))
             if p:
                 db.execute("INSERT OR REPLACE INTO predictions VALUES (?,?,?,?,?,?,?,?)",
                            (now.strftime("%Y-%m-%dT%H:%M"), code, target.isoformat(), lead,
                             p["value"], p["lo"], p["hi"], p["method"]))
                 p = {k: round(v, 1) if isinstance(v, float) else v for k, v in p.items()}
                 if "check" in p:
-                    p["check"] = {k: round(v, 1) for k, v in p["check"].items()}
+                    p["check"] = {k: round(v, 2) if k != "days" else v for k, v in p["check"].items()}
             forecast.append({"date": target.isoformat(), "prediction": p})
         history = []
         for back in range(HISTORY_DAYS, 0, -1):
@@ -101,9 +103,9 @@ def main():
     warnings = []
     if "--offline" not in sys.argv:
         print("データを取得しています…")
-        warnings = collect.update_all(db, now)
+        warnings = collect.update_all(db, now, INPUTS)
     print("予測しています…")
-    data = build(db, now, warnings)
+    data = build(db, now, warnings, collect.load_inputs(INPUTS))
     db.close()
     write_page(data)
     for s in data["stations"]:

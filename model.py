@@ -106,8 +106,12 @@ def backtest(data, offset):
     return result
 
 
-def predict_day(obs, cams, T, target):
-    """target 日の日平均を予測する。すでに実測がある時間はそれを使う。"""
+def predict_day(obs, cams, T, target, better=None):
+    """target 日の日平均を予測する。すでに実測がある時間はそれを使う。
+
+    better は T より後の時間帯の、精度の高い方式による予測(boost.predict の結果)。
+    None なら線形補正で計算する。
+    """
     offset = (target - T.date()).days
     hours = target_hours(T, offset)
     start = datetime.combine(target, time())
@@ -115,6 +119,16 @@ def predict_day(obs, cams, T, target):
     known = hours_mean(obs, past, max(1, len(past) / 2)) if past else None
     if not hours:
         return None if known is None else {"value": known, "lo": known, "hi": known, "method": "実測"}
+
+    def finish(value, lo, hi, method, check=None):
+        if known is not None:  # 経過した時間は実測、残りは予測で日平均にする
+            share = len(hours) / 24
+            value, lo, hi = (known * (1 - share) + v * share for v in (value, lo, hi))
+        result = {"value": max(0.0, value), "lo": max(0.0, lo), "hi": max(0.0, hi), "method": method}
+        return {**result, "check": check} if check else result
+
+    if better:
+        return finish(better["value"], better["lo"], better["hi"], "LightGBM併用", better["check"])
 
     for full in (True, False):
         x = features(obs, cams, T, offset, full)
@@ -128,17 +142,12 @@ def predict_day(obs, cams, T, target):
         errors = [y - p for p, y, _ in tested]
         value = apply(w, x)
         lo, hi = value + quantile(errors, 0.1), value + quantile(errors, 0.9)
-        if known is not None:  # 経過した時間は実測、残りは予測で日平均にする
-            share = len(hours) / 24
-            value, lo, hi = (known * (1 - share) + v * share for v in (value, lo, hi))
-        result = {"value": max(0.0, value), "lo": max(0.0, lo), "hi": max(0.0, hi),
-                  "method": "補正" if full else "CAMSのみ"}
-        if full:
-            result["check"] = {
-                "days": len(tested), "model": rmse(errors),
-                "persistence": rmse([y - f[1] for _, y, f in tested]),
-                "cams": rmse([y - f[3] for _, y, f in tested])}
-        return result
+        if not full:
+            return finish(value, lo, hi, "CAMSのみ")
+        return finish(value, lo, hi, "補正", {
+            "days": len(tested), "model": rmse(errors),
+            "persistence": rmse([y - f[1] for _, y, f in tested]),
+            "cams": rmse([y - f[3] for _, y, f in tested])})
     return None
 
 

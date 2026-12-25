@@ -12,6 +12,8 @@ import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta
 
+import boost
+
 STATIONS = {
     "38201020": "富久町",
     "38201030": "和気",
@@ -23,6 +25,11 @@ LATITUDE, LONGITUDE = 33.84, 132.77  # 松山市中心部
 SORAMAME_URL = "https://soramame.env.go.jp/soramame/api/data_search"
 RECENT_URL = "https://soramame.env.go.jp/data/sokutei/NoudoTime/{}/7day.csv"  # 遅れ約1時間
 CAMS_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
+WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
+PLACES = {"matsuyama": (LATITUDE, LONGITUDE), "tsushima": (34.2, 129.3), "yellowsea": (35.5, 124.0)}
+WEATHER_VARS = ("temperature_2m,relative_humidity_2m,precipitation,surface_pressure,"
+                "shortwave_radiation,wind_speed_100m,wind_direction_100m")
+CAMS_VARS = "pm2_5,pm10,dust,aerosol_optical_depth,sulphur_dioxide,carbon_monoxide"
 USER_AGENT = "Mozilla/5.0 (pm25-forecast; personal use)"
 BULK_EVERY = timedelta(days=7)  # 過去分を取り直す間隔(速報値の訂正を反映)
 REQUEST_INTERVAL = 0.5  # 連続アクセスの間隔(秒)
@@ -146,7 +153,51 @@ def update_past(db, station, today):
     return count
 
 
-# ---------- CAMS ----------
+def update_neighbors(db):
+    """周辺・風上の局の直近7日分。数局の失敗は許容する(平均を使うため)。"""
+    count, failed = 0, 0
+    for station in boost.NEIGHBORS:
+        try:
+            count += update_recent(db, station)
+        except Exception:
+            db.rollback()
+            failed += 1
+        time.sleep(REQUEST_INTERVAL)
+    if failed > 4:
+        raise RuntimeError(f"{len(boost.NEIGHBORS)}局中{failed}局が取得できません")
+    return count
+
+
+# ---------- 気象・CAMS(LightGBM 併用方式の入力) ----------
+
+def fetch_inputs(path):
+    """松山と風上の気象・CAMS予報を取得して path に保存する。"""
+    raw = {}
+    for place in ("matsuyama", "tsushima"):
+        raw[f"weather_{place}"] = http_json(WEATHER_URL, {
+            "latitude": PLACES[place][0], "longitude": PLACES[place][1], "hourly": WEATHER_VARS,
+            "wind_speed_unit": "ms", "past_days": 2, "forecast_days": FORECAST_DAYS + 1, "timezone": "Asia/Tokyo"})["hourly"]
+    for place, (lat, lon) in PLACES.items():
+        raw[f"cams_{place}"] = http_json(CAMS_URL, {
+            "latitude": lat, "longitude": lon, "hourly": CAMS_VARS,
+            "past_days": 2, "forecast_days": FORECAST_DAYS + 1, "timezone": "Asia/Tokyo"})["hourly"]
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return sum(len(v["time"]) for v in raw.values())
+
+
+def load_inputs(path):
+    """{系列名: {変数: {時刻: 値}}}。まだ取得していなければ None。"""
+    if not path.exists():
+        return None
+    result = {"stations": list(STATIONS)}
+    for name, hourly in json.loads(path.read_text(encoding="utf-8")).items():
+        times = [datetime.fromisoformat(t) for t in hourly["time"]]
+        result[name] = {key: {t: v for t, v in zip(times, values) if v is not None}
+                        for key, values in hourly.items() if key != "time"}
+    return result
+
+
+# ---------- CAMS(線形補正の入力) ----------
 
 def update_cams(db, now):
     row = db.execute("SELECT value FROM meta WHERE key='cams_fetched'").fetchone()
@@ -169,14 +220,16 @@ def update_cams(db, now):
     return len(values)
 
 
-def update_all(db, now):
+def update_all(db, now, inputs_path):
     """すべて更新する。一部が失敗しても続け、警告の一覧を返す。"""
     warnings = []
     jobs = []
     for code, name in STATIONS.items():
         jobs.append((f"{name}の過去の実測値", lambda c=code: update_past(db, c, now.date())))
         jobs.append((f"{name}の直近の実測値", lambda c=code: update_recent(db, c)))
+    jobs.append(("周辺・風上の実測値", lambda: update_neighbors(db)))
     jobs.append(("CAMS予報", lambda: update_cams(db, now)))
+    jobs.append(("気象予報", lambda: fetch_inputs(inputs_path)))
     for label, job in jobs:
         try:
             print(f"  {label}: {job()}件")
@@ -188,7 +241,7 @@ def update_all(db, now):
 
 
 def load_series(db):
-    obs = {code: {} for code in STATIONS}
+    obs = {code: {} for code in [*STATIONS, *boost.NEIGHBORS]}
     for station, ts, value in db.execute("SELECT station, ts, value FROM obs"):
         if station in obs:
             obs[station][datetime.fromisoformat(ts)] = value

@@ -1,3 +1,4 @@
+import json
 import random
 import tempfile
 import unittest
@@ -5,6 +6,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
+import boost
 import collect
 import main
 import model
@@ -47,9 +49,9 @@ class Collect(unittest.TestCase):
         db = collect.open_db(":memory:")
         db.execute("INSERT INTO obs VALUES ('38201020','2026-12-24T00:00',5)")
         db.commit()
-        with mock.patch.object(collect, "http_text", side_effect=OSError("offline")), mock.patch("builtins.print"):
-            warnings = collect.update_all(db, datetime(2026, 12, 25, 9))
-        self.assertEqual(len(warnings), 9)
+        with mock.patch.object(collect, "http_text", side_effect=OSError("offline")), mock.patch("builtins.print"), mock.patch("time.sleep"):
+            warnings = collect.update_all(db, datetime(2026, 12, 25, 9), Path("unused"))
+        self.assertEqual(len(warnings), 11)
         self.assertEqual(db.execute("SELECT COUNT(*) FROM obs").fetchone()[0], 1)
 
 
@@ -104,6 +106,38 @@ class Model(unittest.TestCase):
 
     def test_no_prediction_without_data(self):
         self.assertIsNone(model.predict_day({}, {}, datetime(2026, 12, 24, 20), date(2026, 12, 25)))
+
+
+class Boost(unittest.TestCase):
+    def test_same_result_as_training_library(self):
+        """学習時に LightGBM 本体で計算した見本と一致する。"""
+        samples = json.loads((boost.MODELS / "samples.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(samples), 6)
+        for name, rows in samples.items():
+            content = json.loads((boost.MODELS / name).read_text(encoding="utf-8"))
+            for row in rows:
+                self.assertAlmostEqual(boost.calculate(content, row["code"], row["x"]), row["value"], places=6)
+
+    def test_falls_back_when_hour_or_inputs_do_not_match(self):
+        self.assertIsNone(boost.load_model(datetime(2026, 12, 25, 10), 1))
+        self.assertIsNotNone(boost.load_model(datetime(2026, 12, 25, 4), 1))
+        self.assertIsNone(boost.predict("38201020", {}, None, datetime(2026, 12, 25, 5), date(2026, 12, 26)))
+
+    def test_missing_cams_forecast_is_not_used(self):
+        T = datetime(2026, 12, 24, 15)
+        times = [T + i * H for i in range(-48, 72)]
+        flat = lambda names, until=72: {n: {t: 5.0 for t in times[:48 + until]} for n in names}
+        weather, cams = collect.WEATHER_VARS.split(","), collect.CAMS_VARS.split(",")
+        obs = {c: {T - i * H: 8.0 for i in range(800)} for c in [*collect.STATIONS, *boost.NEIGHBORS]}
+        inputs = {"stations": list(collect.STATIONS), "weather_matsuyama": flat(weather), "weather_tsushima": flat(weather),
+                  **{f"cams_{p}": flat(cams) for p in collect.PLACES}}
+        target = date(2026, 12, 25)
+        good = boost.predict("38201020", obs, inputs, T, target)
+        self.assertTrue(good["lo"] < good["value"] < good["hi"])
+        combined = model.predict_day(obs["38201020"], {}, T, target, good)
+        self.assertEqual((combined["method"], combined["value"]), ("LightGBM併用", max(0.0, good["value"])))
+        inputs["cams_matsuyama"] = flat(cams, until=20)  # 対象日の途中で切れている
+        self.assertIsNone(boost.predict("38201020", obs, inputs, T, target))
 
 
 class Build(unittest.TestCase):

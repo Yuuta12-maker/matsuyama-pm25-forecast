@@ -53,7 +53,7 @@ footer { margin-top:24px }
   <footer class="note">
     <p>個人が作成した非公式の参考値です。外出などの判断は、愛媛県・松山市の発表を優先してください。
     環境基準は日平均35以下、注意喚起の暫定的な目安は日平均70超です。
-    急な黄砂などの高濃度は、学習データにほとんどないため外れる可能性があります。</p>
+    この予報は高濃度の警戒には使えません。過去データでの検証では、日平均35を超える日を前日のうちに予測できたのは1割未満でした。</p>
     <p>誤差は過去データで試した平均的な外れ幅（RMSE）です。この検証には発表時点の予報ではなく保存済みのCAMS値を使っているため、実際の誤差はこれより大きくなる見込みです。</p>
     <p>実測: 環境省 大気汚染物質広域監視システム「そらまめくん」（速報値） / 予報: Copernicus Atmosphere Monitoring Service（CAMS）、<a href="https://open-meteo.com/">Open-Meteo</a> 経由（CC BY 4.0）を加工</p>
   </footer>
@@ -132,7 +132,10 @@ function card(s) {
       $("span", { class: "state" }, $("i", { style: `color:${color};font-style:normal`, "aria-hidden": "true" }, icon), label));
   }));
   const notes = [], main = s.forecast[1].prediction;
-  if (main?.check) notes.push(`明日の予測の誤差: 約${main.check.model}（直近24時間の平均をそのまま使う場合は約${main.check.persistence}、過去${main.check.days}日で検証）`);
+  const err = v => v.toFixed(1);
+  if (main?.check) notes.push(`明日の予測の誤差: 約${err(main.check.model)}（` + (main.check.linear
+    ? `線形補正だけなら約${err(main.check.linear)}` : `直近24時間の平均をそのまま使う場合は約${err(main.check.persistence)}`) + `、過去${main.check.days}日で検証）`);
+  if (main?.method === "補正") notes.push("今回は基本の線形補正だけで予測しています（予測の時刻や材料の条件がそろわなかったため）。");
   if (s.forecast.some(f => f.prediction?.method === "CAMSのみ")) notes.push("直近の実測が不足しているため、広域予報だけで補正しています。精度は通常より下がります。");
   if (s.track.days >= 7) notes.push(`実際に出した「明日」の予測の誤差: 約${s.track.rmse}（${s.track.days}日分）`);
   const hourEnd = t => { const d = new Date(t); d.setHours(d.getHours() + 1); return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}時`; };
