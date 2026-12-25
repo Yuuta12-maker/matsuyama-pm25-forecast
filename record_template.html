@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- 記録を外へ送れないよう、通信とフォーム送信をブラウザに禁止させる -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>体調の記録</title>
+<style>
+:root { color-scheme: light dark;
+  --page:#f9f9f9; --surface:#fff; --ink:#191919; --ink2:#666; --grid:#e7e7e7; --axis:#c2c2c2;
+  --line:rgba(11,11,11,.10); --series:#257de0; --mark:#f47230; --button:#2370cd; --danger:#b92c2d; }
+@media (prefers-color-scheme: dark) { :root {
+  --page:#0b0b0b; --surface:#191919; --ink:#efefef; --ink2:#9c9c9c; --grid:#303030; --axis:#474747;
+  --line:rgba(255,255,255,.10); --series:#338ced; --mark:#e76624; --button:#2370cd; --danger:#f08a8a; } }
+* { box-sizing:border-box }
+body { margin:0; background:var(--page); color:var(--ink); font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif }
+main { max-width:640px; margin:auto; padding:20px 16px 48px }
+a { color:inherit }
+h1 { font-size:22px; margin:8px 0 0 }
+h2 { font-size:17px; margin:0 0 12px }
+section { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:16px; margin-top:16px }
+.sub { color:var(--ink2); font-size:13px; margin:4px 0 0 }
+label, legend { display:block; font-size:14px; padding:0; margin:0 0 4px }
+fieldset { border:0; padding:0; margin:14px 0 }
+input[type=date], textarea, select { font:inherit; color:inherit; background:var(--page); border:1px solid var(--axis); border-radius:8px; padding:9px 10px; width:100% }
+.levels { display:grid; grid-template-columns:repeat(3,1fr); gap:8px }
+.levels label { margin:0; position:relative }
+.levels input { position:absolute; opacity:0; inset:0; width:100%; height:100%; margin:0; cursor:pointer }
+.levels span { display:block; text-align:center; padding:10px 4px; border:1px solid var(--axis); border-radius:8px; background:var(--page) }
+.levels input:checked + span { border-color:var(--mark); box-shadow:inset 0 0 0 1px var(--mark); font-weight:600 }
+input:focus-visible, .levels input:focus-visible + span, button:focus-visible, textarea:focus-visible, select:focus-visible { outline:2px solid var(--series); outline-offset:2px }
+button { font:inherit; border-radius:8px; border:1px solid var(--axis); background:var(--surface); color:inherit; padding:9px 14px; min-height:44px; cursor:pointer; white-space:nowrap; flex-shrink:0 }
+button.main { background:var(--button); border-color:var(--button); color:#fff; font-weight:600; flex:1 }
+button.danger { color:var(--danger) }
+.row { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px }
+#status { min-height:1.6em; margin:8px 0 0; font-size:14px }
+.key { display:flex; flex-wrap:wrap; gap:4px 16px; font-size:13px; color:var(--ink2); margin:12px 0 4px }
+.key span { display:flex; align-items:center; gap:6px }
+.plot { position:relative }
+svg { display:block; width:100%; height:auto; overflow:visible }
+svg text { fill:var(--ink2); font-size:11px }
+.tip { position:absolute; top:0; pointer-events:none; background:var(--surface); border:1px solid var(--axis); border-radius:6px; padding:4px 8px; font-size:13px; white-space:nowrap; transform:translateX(-50%) }
+ul { list-style:none; margin:0; padding:0 }
+li { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:10px 0; border-top:1px solid var(--grid) }
+li:first-child { border-top:0 }
+li p { margin:0; overflow-wrap:anywhere }
+li div { min-width:0 }
+</style>
+</head>
+<body>
+<main>
+  <a href="index.html">← 3日予報に戻る</a>
+  <h1>体調の記録</h1>
+  <p class="sub">記録はこの端末のブラウザの中だけに保存され、どこにも送信されません。</p>
+
+  <section>
+    <h2>体調の悪い日を記録する</h2>
+    <label for="date">日付</label>
+    <input type="date" id="date">
+    <fieldset>
+      <legend>体調</legend>
+      <div class="levels">
+        <label><input type="radio" name="level" value="1"><span>少し悪い</span></label>
+        <label><input type="radio" name="level" value="2"><span>悪い</span></label>
+        <label><input type="radio" name="level" value="3"><span>とても悪い</span></label>
+      </div>
+    </fieldset>
+    <label for="memo">メモ（任意）</label>
+    <textarea id="memo" rows="2" maxlength="300" placeholder="例: せき、頭痛"></textarea>
+    <div class="row">
+      <button class="main" id="save">記録する</button>
+      <button class="danger" id="remove" hidden>この日の記録を消す</button>
+    </div>
+    <p id="status" role="status"></p>
+  </section>
+
+  <section>
+    <h2>PM2.5と並べて見る</h2>
+    <label for="station">測定局</label>
+    <select id="station"></select>
+    <div class="key">
+      <span><svg style="width:22px" viewBox="0 0 22 10"><path d="M1 5H21" stroke="var(--series)" stroke-width="2"/></svg>PM2.5の日平均（μg/m³）</span>
+      <span><svg style="width:10px" viewBox="0 0 10 14"><path d="M0 0H10V14H0Z" fill="var(--mark)" opacity=".35"/></svg>体調の悪い日</span>
+    </div>
+    <div id="chart"></div>
+    <p class="sub" id="compare"></p>
+  </section>
+
+  <section>
+    <h2>これまでの記録</h2>
+    <ul id="list"></ul>
+  </section>
+
+  <section>
+    <h2>控えを取る</h2>
+    <p class="sub">ブラウザの履歴やサイトデータを消すと、記録も消えます。iPhoneでは、しばらく開かないだけで消えることがあります。機種変更の前にも控えを保存してください。控えのファイルには体調の情報がそのまま入っています。</p>
+    <div class="row">
+      <button id="export">控えを保存する</button>
+      <button id="import">控えから戻す</button>
+      <input type="file" id="file" accept=".json,application/json" hidden>
+    </div>
+    <p class="sub" id="backup" role="status"></p>
+  </section>
+</main>
+<script>window.PM25_DAILY = null/*DATA*/;</script>
+<script>
+const KEY = "pm25-health-v1", LEVELS = ["", "少し悪い", "悪い", "とても悪い"], CHART_DAYS = 60, MIN_COMPARE = 5;
+const el = id => document.getElementById(id);
+const make = (tag, attrs = {}, ...kids) => {
+  const e = ["svg", "path", "line", "rect", "circle", "text"].includes(tag)
+    ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  e.append(...kids); return e;
+};
+const pad = n => String(n).padStart(2, "0");
+const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parse = s => new Date(s + "T00:00");
+const shift = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return iso(d); };
+const label = s => { const d = parse(s); return `${d.getMonth() + 1}/${d.getDate()}(${"日月火水木金土"[d.getDay()]})`; };
+const today = () => iso(new Date());
+const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(parse(s)) && iso(parse(s)) === s;
+
+/* 記録: { "2026-12-25": { level: 1〜3, memo: "", updated: ミリ秒 } } */
+function clean(raw) {
+  const out = {};
+  for (const [d, r] of Object.entries(raw && typeof raw === "object" ? raw : {})) {
+    if (isDate(d) && r && [1, 2, 3].includes(r.level))
+      out[d] = { level: r.level, memo: String(r.memo ?? "").slice(0, 300), updated: Number(r.updated) || 0 };
+  }
+  return out;
+}
+function load() {
+  const text = localStorage.getItem(KEY);
+  return text ? clean(JSON.parse(text).records) : {};
+}
+function store(records) { localStorage.setItem(KEY, JSON.stringify({ records })); }
+
+let records = {}, usable = true;
+try { records = load(); localStorage.setItem(KEY + "-test", "1"); localStorage.removeItem(KEY + "-test"); }
+catch (e) { usable = false; }
+
+function change(edit) {  // 別のタブでの変更を消さないよう、直前に読み直してから書く
+  const next = load(); edit(next); store(next); records = next; draw();
+}
+const chosen = () => Number(document.querySelector("input[name=level]:checked")?.value || 0);
+
+function pick(day) {
+  const r = records[day];
+  el("date").value = day;
+  document.querySelectorAll("input[name=level]").forEach(i => { i.checked = !!r && Number(i.value) === r.level; });
+  el("memo").value = r ? r.memo : "";
+  el("save").textContent = r ? "書き直す" : "記録する";
+  el("remove").hidden = !r;
+}
+
+const daily = window.PM25_DAILY || {}, names = Object.keys(daily);
+names.forEach(n => el("station").append(make("option", { value: n }, n)));
+try { const s = localStorage.getItem(KEY + "-station"); if (names.includes(s)) el("station").value = s; } catch (e) {}
+
+function drawChart(values) {
+  const W = 440, H = 170, L = 26, R = 6, T = 16, B = 22;
+  const days = Array.from({ length: CHART_DAYS }, (_, i) => shift(today(), i - CHART_DAYS + 1));
+  const max = Math.ceil(Math.max(40, ...days.map(d => values[d] ?? 0)) / 20) * 20, step = (W - L - R) / CHART_DAYS;
+  const x = i => L + step * (i + .5), y = v => H - B - (H - T - B) * Math.max(0, v) / max;
+  const svg = make("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `直近${CHART_DAYS}日のPM2.5と体調の悪い日。記録は下の一覧にもあります` });
+  days.forEach((d, i) => { if (records[d]) svg.append(make("rect", { x: x(i) - step / 2 + .5, y: T, width: step - 1, height: H - T - B, fill: "var(--mark)", opacity: .35 })); });
+  for (let v = 0; v <= max; v += 20)
+    svg.append(make("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: v ? "var(--grid)" : "var(--axis)" }),
+               make("text", { x: L - 6, y: y(v) + 4, "text-anchor": "end" }, v));
+  days.forEach((d, i) => { if ((CHART_DAYS - 1 - i) % 14 === 3) svg.append(make("text", { x: x(i), y: H - 6, "text-anchor": "middle" }, label(d).split("(")[0])); });
+  let path = "", pen = false;
+  days.forEach((d, i) => { if (values[d] == null) { pen = false; return; } path += `${pen ? "L" : "M"}${x(i)} ${y(values[d])}`; pen = true; });
+  svg.append(make("path", { d: path, fill: "none", stroke: "var(--series)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+  const cross = make("line", { y1: T, y2: H - B, stroke: "var(--ink2)", visibility: "hidden" }), tip = make("div", { class: "tip", hidden: "" });
+  svg.append(cross);
+  svg.addEventListener("pointermove", e => {
+    const b = svg.getBoundingClientRect(), i = Math.max(0, Math.min(CHART_DAYS - 1, Math.floor(((e.clientX - b.left) / b.width * W - L) / step))), d = days[i];
+    cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
+    tip.textContent = `${label(d)} ${values[d] != null ? values[d].toFixed(1) : "PM2.5なし"}${records[d] ? "・" + LEVELS[records[d].level] : ""}`;
+    tip.hidden = false;
+    const half = tip.offsetWidth / 2;
+    tip.style.left = Math.max(half, Math.min(b.width - half, x(i) / W * b.width)) + "px";
+  });
+  svg.addEventListener("pointerleave", () => { tip.hidden = true; cross.setAttribute("visibility", "hidden"); });
+  el("chart").replaceChildren(make("div", { class: "plot" }, svg, tip));
+}
+
+/* 最初の記録から昨日までを、記録のある日とない日に分けて平均を比べる */
+function compare(values, records, until) {
+  const first = Object.keys(records).sort()[0], bad = [], other = [];
+  for (let d = first; d && d <= until; d = shift(d, 1)) if (values[d] != null) (records[d] ? bad : other).push(values[d]);
+  const mean = a => a.reduce((s, v) => s + v, 0) / a.length;
+  return { bad: bad.length, other: other.length, badMean: mean(bad), otherMean: mean(other) };
+}
+
+function draw() {
+  const values = daily[el("station").value] || {}, c = compare(values, records, shift(today(), -1));
+  drawChart(values);
+  el("compare").textContent = c.bad >= MIN_COMPARE && c.other >= MIN_COMPARE
+    ? `最初の記録から昨日までの平均: 体調の悪い日 ${c.badMean.toFixed(1)}（${c.bad}日）、記録のない日 ${c.otherMean.toFixed(1)}（${c.other}日）。差があっても、PM2.5が原因とは限りません（季節や花粉、かぜなども影響します）。`
+    : `PM2.5の値がある日で、体調の悪い日と記録のない日がそれぞれ${MIN_COMPARE}日以上になると、平均の比較を表示します（今は${c.bad}日と${c.other}日）。当日の値は翌日以降に入ります。`;
+  const days = Object.keys(records).sort().reverse();
+  el("list").replaceChildren(...(days.length ? days.map(d => {
+    const r = records[d], edit = make("button", { "aria-label": `${label(d)}の記録を直す` }, "直す");
+    edit.addEventListener("click", () => { pick(d); el("status").textContent = ""; el("date").scrollIntoView({ block: "center" }); });
+    const pm = values[d] != null ? `PM2.5 ${values[d].toFixed(1)}` : "PM2.5の値なし";
+    return make("li", {}, make("div", {}, make("p", {}, `${d.slice(0, 4)}/${label(d)} ${LEVELS[r.level]}`),
+      make("p", { class: "sub" }, r.memo ? `${pm}・${r.memo}` : pm)), edit);
+  }) : [make("li", { class: "sub" }, "まだ記録がありません")]));
+}
+
+el("date").max = today();
+el("date").addEventListener("change", () => { if (isDate(el("date").value)) pick(el("date").value); el("status").textContent = ""; });
+el("station").addEventListener("change", () => { try { localStorage.setItem(KEY + "-station", el("station").value); } catch (e) {} draw(); });
+el("save").addEventListener("click", () => {
+  const day = el("date").value, level = chosen(), say = t => { el("status").textContent = t; };
+  if (!isDate(day) || day > today()) return say("今日までの日付を選んでください。");
+  if (!level) return say("体調を選んでください。");
+  try { change(r => { r[day] = { level, memo: el("memo").value.trim(), updated: Date.now() }; }); }
+  catch (e) { return say("保存できませんでした。プライベートブラウズを終了するか、空き容量を確認してください。"); }
+  navigator.storage?.persist?.().catch(() => {});
+  pick(day); say(`${label(day)}を「${LEVELS[level]}」で記録しました。`);
+});
+el("remove").addEventListener("click", () => {
+  const day = el("date").value;
+  if (!records[day] || !confirm(`${label(day)}の記録を消します。元に戻せません。`)) return;
+  try { change(r => { delete r[day]; }); } catch (e) { el("status").textContent = "消せませんでした。"; return; }
+  pick(day); el("status").textContent = `${label(day)}の記録を消しました。`;
+});
+el("export").addEventListener("click", () => {
+  const n = Object.keys(records).length;
+  if (!n) { el("backup").textContent = "まだ記録がありません。"; return; }
+  const url = URL.createObjectURL(new Blob([JSON.stringify({ type: KEY, records }, null, 1)], { type: "application/json" }));
+  make("a", { href: url, download: `体調の記録_${today()}.json` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  el("backup").textContent = `${n}日分の控えを書き出しました。`;
+});
+el("import").addEventListener("click", () => el("file").click());
+function restore(text) {  // 同じ日の記録は、新しく書いたほうを残す
+  const data = JSON.parse(text);
+  if (data?.type !== KEY) throw new Error("type");
+  let n = 0;
+  change(r => { for (const [d, v] of Object.entries(clean(data.records))) if (!r[d] || v.updated > r[d].updated) { r[d] = v; n++; } });
+  return n;
+}
+el("file").addEventListener("change", async () => {
+  const file = el("file").files[0]; el("file").value = "";
+  if (!file) return;
+  try { el("backup").textContent = `${restore(await file.text())}日分を取り込みました。`; pick(el("date").value || today()); }
+  catch (e) { el("backup").textContent = "取り込めませんでした。このページで保存した控えのファイルを選んでください。"; }
+});
+window.addEventListener("storage", e => { if (e.key === KEY) { try { records = load(); draw(); } catch (x) {} } });
+
+if (!usable) { el("status").textContent = "この状態では記録を保存できません（プライベートブラウズなど）。"; el("save").disabled = true; }
+pick(today());
+draw();
+</script>
+</body>
+</html>

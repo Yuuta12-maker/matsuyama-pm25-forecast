@@ -152,6 +152,8 @@ class Build(unittest.TestCase):
         db.execute("INSERT INTO predictions VALUES ('2026-12-22T09:00','38201020','2026-12-23',1,0,0,0,'補正')")
         data = main.build(db, datetime(2026, 12, 24, 21, 30), [])
         self.assertEqual(data["warnings"], [])
+        self.assertIn("2026-12-23", data["daily"]["富久町"])
+        self.assertNotIn("2026-12-24", data["daily"]["富久町"])  # 当日は途中の値なので載せない
         self.assertEqual(data["stations"][0]["track"]["days"], 1)
         self.assertTrue(all(f["prediction"] for f in data["stations"][0]["forecast"]))
         self.assertTrue(all(f["prediction"] is None for f in data["stations"][3]["forecast"]))

@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent
 JST = timezone(timedelta(hours=9))
 INPUTS = ROOT / "data" / "inputs.json"
 HISTORY_DAYS = 14
+RECORD_DAYS = 400  # 体調の記録ページに載せる日平均の日数
 PLACEHOLDER = "null/*DATA*/"
 
 
@@ -41,10 +42,12 @@ def build(db, now, warnings, inputs=None):
     if now - T > timedelta(hours=6):
         warnings.append(f"実測値が{T:%m/%d %H}時台までしかありません")
 
-    stations = []
+    stations, daily_by_name = [], {}
     for code, name in collect.STATIONS.items():
         series = obs[code]
         daily = model.daily_means(series)
+        daily_by_name[name] = {d.isoformat(): round(v, 1) for d, v in sorted(daily.items())
+                               if today - timedelta(days=RECORD_DAYS) <= d < today}
         forecast = []
         for lead in range(collect.FORECAST_DAYS):
             target = today + timedelta(days=lead)
@@ -68,17 +71,20 @@ def build(db, now, warnings, inputs=None):
             "track": track_record(db, code, daily)})
     db.commit()
     return {"generated": now.strftime("%Y-%m-%dT%H:%M"), "observed_until": T.isoformat(),
-            "warnings": warnings, "stations": stations}
+            "warnings": warnings, "stations": stations, "daily": daily_by_name}
 
 
 def write_page(data):
-    """データを埋め込んだ1つの HTML にする(ファイルを直接開いても表示できる)。"""
+    """データを埋め込んだ HTML にする(ファイルを直接開いても表示できる)。"""
+    data = dict(data)
+    daily = data.pop("daily")
     (ROOT / "data" / "latest.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")  # notify.py 用
-    text = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
-    page = (ROOT / "template.html").read_text(encoding="utf-8")
-    assert PLACEHOLDER in page
     (ROOT / "web").mkdir(exist_ok=True)
-    (ROOT / "web" / "index.html").write_text(page.replace(PLACEHOLDER, text), encoding="utf-8")
+    for template, name, content in (("template.html", "index.html", data), ("record_template.html", "record.html", daily)):
+        text = json.dumps(content, ensure_ascii=False).replace("</", "<\\/")
+        page = (ROOT / template).read_text(encoding="utf-8")
+        assert PLACEHOLDER in page
+        (ROOT / "web" / name).write_text(page.replace(PLACEHOLDER, text), encoding="utf-8")
 
 
 def check(db, now):
