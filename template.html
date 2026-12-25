@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>松山市 PM2.5 3日予報</title>
+<style>
+:root { color-scheme: light dark;
+  --page:#f9f9f9; --surface:#fff; --ink:#191919; --ink2:#666; --grid:#e7e7e7; --axis:#c2c2c2;
+  --line:rgba(11,11,11,.10); --series:#257de0; --good:#0aac23; --warn:#fbb315; --bad:#dc3c3d; }
+@media (prefers-color-scheme: dark) { :root {
+  --page:#0b0b0b; --surface:#191919; --ink:#efefef; --ink2:#9c9c9c; --grid:#303030; --axis:#474747;
+  --line:rgba(255,255,255,.10); --series:#338ced; } }
+* { box-sizing:border-box }
+body { margin:0; background:var(--page); color:var(--ink); font:15px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif }
+main { max-width:1080px; margin:auto; padding:24px 16px 48px }
+h1 { font-size:22px; margin:0 }
+.sub, .note, .days small, .key { color:var(--ink2); font-size:13px }
+.warning { border-left:4px solid var(--warn); background:var(--surface); padding:8px 12px; margin:12px 0 0; font-size:14px }
+.key { display:flex; flex-wrap:wrap; gap:6px 18px; margin:16px 0 8px }
+.key span { display:flex; align-items:center; gap:6px }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr)); gap:16px }
+.card { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:16px; min-width:0 }
+.card h2 { font-size:17px; margin:0; display:flex; justify-content:space-between; align-items:baseline; gap:8px }
+.card h2 small { font-weight:400; font-size:13px; color:var(--ink2) }
+.days { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:12px 0 }
+.days b { display:block; font-size:30px; line-height:1.2; font-weight:600 }
+.days small { display:block }
+.state { display:flex; align-items:center; gap:5px; font-size:13px }
+.plot { position:relative }
+svg { display:block; width:100%; height:auto; overflow:visible }
+svg text { fill:var(--ink2); font-size:11px }
+.tip { position:absolute; top:0; pointer-events:none; background:var(--surface); border:1px solid var(--axis);
+  border-radius:6px; padding:4px 8px; font-size:13px; white-space:nowrap; transform:translateX(-50%) }
+.note { margin:8px 0 0 }
+details { margin-top:8px; font-size:13px }
+table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums }
+td, th { text-align:left; padding:3px 6px; border-bottom:1px solid var(--grid); font-weight:400 }
+footer { margin-top:24px }
+</style>
+</head>
+<body>
+<main>
+  <h1>松山市 PM2.5 3日予報</h1>
+  <div class="sub" id="time"></div>
+  <div id="warnings"></div>
+  <div class="key">
+    <span><svg style="width:22px" viewBox="0 0 22 10"><path d="M1 5H21" stroke="var(--series)" stroke-width="2"/></svg>実測の日平均</span>
+    <span><svg style="width:12px" viewBox="0 0 12 18"><path d="M6 1V17" stroke="var(--series)" stroke-width="2" opacity=".45"/><circle cx="6" cy="9" r="4" fill="var(--surface)" stroke="var(--series)" stroke-width="2"/></svg>予測と幅（10回中8回ほど入る範囲）</span>
+    <span>単位: μg/m³</span>
+  </div>
+  <div class="grid" id="cards"></div>
+  <footer class="note">
+    <p>個人が作成した非公式の参考値です。外出などの判断は、愛媛県・松山市の発表を優先してください。
+    環境基準は日平均35以下、注意喚起の暫定的な目安は日平均70超です。
+    急な黄砂などの高濃度は、学習データにほとんどないため外れる可能性があります。</p>
+    <p>誤差は過去データで試した平均的な外れ幅（RMSE）です。この検証には発表時点の予報ではなく保存済みのCAMS値を使っているため、実際の誤差はこれより大きくなる見込みです。</p>
+    <p>実測: 環境省 大気汚染物質広域監視システム「そらまめくん」（速報値） / 予報: Copernicus Atmosphere Monitoring Service（CAMS）、<a href="https://open-meteo.com/">Open-Meteo</a> 経由（CC BY 4.0）を加工</p>
+  </footer>
+</main>
+<script>window.PM25 = null/*DATA*/;</script>
+<script>
+const $ = (tag, attrs = {}, ...kids) => {
+  const svg = ["svg","path","circle","text","line","rect"].includes(tag);
+  const e = svg ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  e.append(...kids); return e;
+};
+const parse = d => new Date(d + "T00:00");
+const md = d => `${parse(d).getMonth() + 1}/${parse(d).getDate()}`;
+const mdw = d => `${md(d)}(${"日月火水木金土"[parse(d).getDay()]})`;
+const clock = t => `${md(t.slice(0, 10))} ${t.slice(11, 16)}`;
+const n0 = Math.round;
+
+function state(p) {
+  if (p.value > 70) return ["var(--bad)", "▲", "注意喚起の目安超"];
+  if (p.value > 35) return ["var(--bad)", "▲", "環境基準超"];
+  if (p.hi > 35) return ["var(--warn)", "◆", "基準超の可能性"];
+  return ["var(--good)", "●", "環境基準内"];
+}
+
+function chart(s) {
+  const W = 440, H = 170, L = 26, R = 10, T = 14, B = 22;
+  const rows = [...s.history.map(h => ({ date: h.date, obs: h.value })),
+                ...s.forecast.map(f => ({ date: f.date, p: f.prediction }))];
+  const top = Math.max(40, ...rows.flatMap(r => [r.obs ?? 0, r.p?.hi ?? 0]));
+  const max = Math.ceil(top / 20) * 20;
+  const x = i => L + (W - L - R) * (i + .5) / rows.length, y = v => H - B - (H - T - B) * v / max;
+  const svg = $("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${s.name}の過去2週間の実測と3日間の予測。数値は下の表にあります` });
+  for (let v = 0; v <= max; v += 20) {
+    svg.append($("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: v ? "var(--grid)" : "var(--axis)" }),
+               $("text", { x: L - 6, y: y(v) + 4, "text-anchor": "end" }, v));
+  }
+  svg.append($("line", { x1: L, x2: W - R, y1: y(35), y2: y(35), stroke: "var(--ink2)", "stroke-width": 1.5, "stroke-dasharray": "6 4" }),
+             $("text", { x: L + 4, y: y(35) + 13 }, "環境基準 35"));
+  rows.forEach((r, i) => { if ((rows.length - 1 - i) % 4 === 2) svg.append($("text", { x: x(i), y: H - 6, "text-anchor": "middle" }, md(r.date))); });
+  let d = "", pen = false;
+  rows.forEach((r, i) => { if (r.obs == null) { pen = false; return; } d += `${pen ? "L" : "M"}${x(i)} ${y(r.obs)}`; pen = true; });
+  svg.append($("path", { d, fill: "none", stroke: "var(--series)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+  rows.forEach((r, i) => {
+    const alone = r.obs != null && rows[i - 1]?.obs == null && rows[i + 1]?.obs == null;
+    if (alone) svg.append($("circle", { cx: x(i), cy: y(r.obs), r: 4, fill: "var(--series)" }));
+    if (r.p) svg.append(
+      $("line", { x1: x(i), x2: x(i), y1: y(r.p.lo), y2: y(r.p.hi), stroke: "var(--series)", "stroke-width": 2, opacity: .45 }),
+      $("circle", { cx: x(i), cy: y(r.p.value), r: 4, fill: "var(--surface)", stroke: "var(--series)", "stroke-width": 2 }));
+  });
+  const cross = $("line", { y1: T, y2: H - B, stroke: "var(--axis)", visibility: "hidden" });
+  const tip = $("div", { class: "tip", hidden: "" }), box = $("div", { class: "plot" }, svg, tip);
+  svg.append(cross);
+  svg.addEventListener("pointermove", e => {
+    const b = svg.getBoundingClientRect(), px = (e.clientX - b.left) / b.width * W;
+    const i = Math.max(0, Math.min(rows.length - 1, Math.floor((px - L) / (W - L - R) * rows.length))), r = rows[i];
+    cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
+    tip.textContent = `${mdw(r.date)} ` + (r.p ? `予測 ${n0(r.p.value)}（${n0(r.p.lo)}〜${n0(r.p.hi)}）` : r.obs != null ? `実測 ${r.obs.toFixed(1)}` : "データなし");
+    tip.hidden = false;
+    const half = tip.offsetWidth / 2;
+    tip.style.left = Math.max(half, Math.min(b.width - half, x(i) / W * b.width)) + "px";
+  });
+  svg.addEventListener("pointerleave", () => { tip.hidden = true; cross.setAttribute("visibility", "hidden"); });
+  const table = $("table", {}, $("tr", {}, $("th", {}, "日付"), $("th", {}, "種別"), $("th", {}, "日平均"), $("th", {}, "幅")),
+    ...rows.map(r => $("tr", {}, $("td", {}, mdw(r.date)), $("td", {}, r.p !== undefined ? "予測" : "実測"),
+      $("td", {}, r.p ? r.p.value.toFixed(1) : r.obs?.toFixed(1) ?? "—"), $("td", {}, r.p ? `${r.p.lo.toFixed(1)}〜${r.p.hi.toFixed(1)}` : ""))));
+  return [box, $("details", {}, $("summary", {}, "数値を表で見る"), table)];
+}
+
+function card(s) {
+  const days = $("div", { class: "days" }, ...s.forecast.map((f, i) => {
+    const p = f.prediction, head = $("small", {}, `${["今日", "明日", "明後日"][i]} ${mdw(f.date)}`);
+    if (!p) return $("div", {}, head, $("b", {}, "—"), $("small", {}, "予測できません"));
+    const [color, icon, label] = state(p);
+    return $("div", {}, head, $("b", {}, n0(p.value)), $("small", {}, `${n0(p.lo)}〜${n0(p.hi)}`),
+      $("span", { class: "state" }, $("i", { style: `color:${color};font-style:normal`, "aria-hidden": "true" }, icon), label));
+  }));
+  const notes = [], main = s.forecast[1].prediction;
+  if (main?.check) notes.push(`明日の予測の誤差: 約${main.check.model}（直近24時間の平均をそのまま使う場合は約${main.check.persistence}、過去${main.check.days}日で検証）`);
+  if (s.forecast.some(f => f.prediction?.method === "CAMSのみ")) notes.push("直近の実測が不足しているため、広域予報だけで補正しています。精度は通常より下がります。");
+  if (s.track.days >= 7) notes.push(`実際に出した「明日」の予測の誤差: 約${s.track.rmse}（${s.track.days}日分）`);
+  const hourEnd = t => { const d = new Date(t); d.setHours(d.getHours() + 1); return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}時`; };
+  return $("section", { class: "card" },
+    $("h2", {}, s.name, $("small", {}, s.last ? `最新の1時間値 ${n0(s.last.value)}（${hourEnd(s.last.time)}）` : "実測なし")),
+    days, ...chart(s), ...notes.map(t => $("p", { class: "note" }, t)));
+}
+
+const data = window.PM25;
+if (!data) {
+  document.getElementById("time").textContent = "まだデータがありません。「更新して開く.bat」を実行してください。";
+} else {
+  document.getElementById("time").textContent = `${clock(data.generated)} 更新`;
+  const old = (Date.now() - new Date(data.generated)) / 36e5;
+  const warnings = [...data.warnings];
+  if (old > 24) warnings.unshift("最後の更新から1日以上たっています。予測が古くなっている可能性があります。");
+  document.getElementById("warnings").append(...warnings.map(w => $("div", { class: "warning" }, w)));
+  document.getElementById("cards").append(...data.stations.map(s => card(s)));
+}
+</script>
+</body>
+</html>

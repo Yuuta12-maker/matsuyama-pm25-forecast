@@ -1,0 +1,55 @@
+name: 予測を更新
+
+on:
+  schedule: # UTC。日本時間の 6:17 と 17:17(混雑しやすい毎時0分を避ける)
+    - cron: "17 21 * * *"
+    - cron: "17 8 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python test_pm25.py
+      - run: python store.py load
+      - run: python main.py
+      - run: python store.py dump
+      - name: 蓄積データを保存
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add records
+          git diff --cached --quiet || git commit -m "データ更新 $(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M')"
+          git pull --rebase
+          git push
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web
+      - name: データが止まっていないか確認(失敗するとGitHubから通知が届く)
+        run: python main.py --check
+
+  deploy: # リポジトリ変数 PAGES_ENABLED を true にすると公開する
+    needs: update
+    if: ${{ !cancelled() && vars.PAGES_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
