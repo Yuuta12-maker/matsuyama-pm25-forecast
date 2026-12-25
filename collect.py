@@ -14,12 +14,12 @@ from datetime import date, datetime, timedelta
 
 import boost
 
-STATIONS = {
+STATIONS = {  # 画面に並ぶ順。予測の計算には影響しない
+    "38201530": "朝生田",
     "38201020": "富久町",
     "38201030": "和気",
     "38201080": "味生",
     "38201090": "垣生小学校",
-    "38201530": "朝生田",
 }
 LATITUDE, LONGITUDE = 33.84, 132.77  # 松山市中心部
 

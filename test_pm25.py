@@ -146,7 +146,7 @@ class Build(unittest.TestCase):
     def test_build_and_track_record(self):
         obs, cams, T = synthetic()
         db = collect.open_db(":memory:")
-        for code in list(collect.STATIONS)[:3]:  # 4局目は実測なし
+        for code in ["38201020", "38201030", "38201530"]:  # 味生と垣生小学校は実測なし
             db.executemany("INSERT INTO obs VALUES (?,?,?)", [(code, collect.iso(t), v) for t, v in obs.items()])
         db.executemany("INSERT INTO cams VALUES (?,?)", [(collect.iso(t), v) for t, v in cams.items()])
         db.execute("INSERT INTO predictions VALUES ('2026-12-22T09:00','38201020','2026-12-23',1,0,0,0,'補正')")
@@ -154,9 +154,11 @@ class Build(unittest.TestCase):
         self.assertEqual(data["warnings"], [])
         self.assertIn("2026-12-23", data["daily"]["富久町"])
         self.assertNotIn("2026-12-24", data["daily"]["富久町"])  # 当日は途中の値なので載せない
-        self.assertEqual(data["stations"][0]["track"]["days"], 1)
-        self.assertTrue(all(f["prediction"] for f in data["stations"][0]["forecast"]))
-        self.assertTrue(all(f["prediction"] is None for f in data["stations"][3]["forecast"]))
+        by_name = {s["name"]: s for s in data["stations"]}
+        self.assertEqual(data["stations"][0]["name"], "朝生田")  # 先頭に表示する局
+        self.assertEqual(by_name["富久町"]["track"]["days"], 1)
+        self.assertTrue(all(f["prediction"] for f in by_name["富久町"]["forecast"]))
+        self.assertTrue(all(f["prediction"] is None for f in by_name["垣生小学校"]["forecast"]))
 
 
 class Notify(unittest.TestCase):
